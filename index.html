@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GymTracker</title>
+    <meta name="theme-color" content="#0a0a1a">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27><text y=%27.9em%27 font-size=%2790%27>💪</text></svg>">
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icons/icon-192.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <link rel="stylesheet" href="css/styles.css?v=5">
+</head>
+<body>
+    <div id="app">
+        <!-- Header -->
+        <header id="header">
+            <div class="header-left">
+                <h1><span class="logo-icon">💪</span> GymTracker</h1>
+            </div>
+            <div class="header-right">
+                <div class="streak-badge" id="streak-badge" title="Consecutive weeks meeting your gym goal">
+                    <span class="streak-fire">🔥</span>
+                    <span class="streak-count" id="streak-count">0</span>
+                    <span class="streak-label">week streak</span>
+                </div>
+                <button class="icon-btn" id="routines-btn" title="My Routines">🏋️</button>
+                <button class="icon-btn" id="settings-btn" title="Settings">⚙️</button>
+            </div>
+        </header>
+
+        <!-- Stats Bar -->
+        <div id="stats-bar">
+            <div class="stat">
+                <span class="stat-value" id="stat-period">0</span>
+                <span class="stat-label" id="stat-period-label">This Week</span>
+            </div>
+            <div class="stat">
+                <span class="stat-value" id="stat-best">0</span>
+                <span class="stat-label">Best Streak</span>
+            </div>
+            <div class="stat">
+                <span class="stat-value" id="stat-total">0</span>
+                <span class="stat-label">Total Days</span>
+            </div>
+        </div>
+
+        <!-- View Toggle -->
+        <nav id="view-toggle">
+            <button class="view-btn active" data-view="week">Week</button>
+            <button class="view-btn" data-view="month">Month</button>
+            <button class="view-btn" data-view="year">Year</button>
+            <button class="view-btn" data-view="history">History</button>
+        </nav>
+
+        <!-- Period Navigation -->
+        <div id="period-nav">
+            <button class="nav-btn" id="prev-btn" aria-label="Previous">‹</button>
+            <span id="period-label">February 2026</span>
+            <button class="nav-btn" id="next-btn" aria-label="Next">›</button>
+            <button class="today-btn" id="today-btn">Today</button>
+        </div>
+
+        <!-- Calendar Container -->
+        <div id="calendar-container"></div>
+
+        <!-- Muscle Balance -->
+        <div id="muscle-balance">
+            <h3>📊 Weekly Muscle Balance</h3>
+            <div id="balance-grid"></div>
+            <div id="reminders"></div>
+        </div>
+    </div>
+
+    <!-- Day Modal -->
+    <div class="modal-overlay hidden" id="day-modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="modal-date-title"></h2>
+                <button class="close-btn" id="modal-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="modal-subtitle">What muscles did you train?</p>
+                <div id="muscle-selector" class="muscle-grid"></div>
+
+                <div class="nutrition-section">
+                    <div class="nutrition-header">
+                        <span class="nutrition-title">🍽️ Nutrition</span>
+                        <div class="nutrition-totals-bar" id="nutrition-totals-bar"></div>
+                    </div>
+                    <div class="food-panel">
+                        <div id="food-items-list" class="food-items-list"></div>
+                        <div class="add-food-row">
+                            <div class="add-food-inputs">
+                                <input type="text" id="input-food-name" class="food-input food-input-name" placeholder="Add food item...">
+                                <div class="add-food-nums">
+                                    <div class="food-num-wrap">
+                                        <label class="food-num-label">🔥</label>
+                                        <input type="number" id="input-food-cal" class="food-input food-input-num" placeholder="0" min="0" inputmode="numeric">
+                                        <span class="food-num-unit">cal</span>
+                                    </div>
+                                    <div class="food-num-wrap">
+                                        <label class="food-num-label">🥩</label>
+                                        <input type="number" id="input-food-prot" class="food-input food-input-num" placeholder="0" min="0" inputmode="numeric">
+                                        <span class="food-num-unit">g</span>
+                                    </div>
+                                    <button class="btn-add-food" id="btn-add-food" title="Add item">Add</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="workout-section" id="workout-section">
+                    <div class="workout-header">
+                        <span class="workout-title">🏋️ Workout Log</span>
+                        <span class="workout-count" id="workout-count"></span>
+                    </div>
+                    <div class="workout-panel">
+                        <div id="workout-exercises" class="workout-exercises"></div>
+                        <div class="add-exercise-row">
+                            <select id="select-exercise" class="exercise-select">
+                                <option value="" disabled selected>Select exercise...</option>
+                            </select>
+                            <button class="btn-add-exercise" id="btn-add-exercise">+ Add Exercise</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-danger" id="clear-day-btn">Clear Day</button>
+                <button class="btn btn-primary" id="save-day-btn">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal-overlay hidden" id="settings-modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>⚙️ Settings</h2>
+                <button class="close-btn" id="settings-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="setting-group">
+                    <label>Weekly Gym Day Goal</label>
+                    <div class="setting-control">
+                        <button class="adj-btn" data-setting="weeklyDayGoal" data-adj="-1">−</button>
+                        <span class="setting-value" id="setting-day-goal">4</span>
+                        <button class="adj-btn" data-setting="weeklyDayGoal" data-adj="1">+</button>
+                        <span class="setting-unit">days / week</span>
+                    </div>
+                </div>
+                <div class="setting-group">
+                    <label>Per-Muscle Weekly Goal</label>
+                    <div class="setting-control">
+                        <button class="adj-btn" data-setting="weeklyMuscleGoal" data-adj="-1">−</button>
+                        <span class="setting-value" id="setting-muscle-goal">2</span>
+                        <button class="adj-btn" data-setting="weeklyMuscleGoal" data-adj="1">+</button>
+                        <span class="setting-unit">times / week</span>
+                    </div>
+                </div>
+                <div class="setting-group">
+                    <label>Body Weight (for calorie estimation)</label>
+                    <div class="setting-control">
+                        <button class="adj-btn" data-setting="bodyWeight" data-adj="-1">−</button>
+                        <span class="setting-value" id="setting-body-weight">75</span>
+                        <button class="adj-btn" data-setting="bodyWeight" data-adj="1">+</button>
+                        <span class="setting-unit">kg</span>
+                    </div>
+                </div>
+                <hr>
+                <div class="setting-actions">
+                    <button class="btn btn-secondary" id="export-btn">📤 Export Data</button>
+                    <button class="btn btn-secondary" id="import-btn">📥 Import Data</button>
+                    <input type="file" id="import-file" accept=".json" hidden>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Routines Modal (Exercise Library) -->
+    <div class="modal-overlay hidden" id="routines-modal">
+        <div class="modal-content modal-library">
+            <div class="modal-header">
+                <h2>🏋️ Exercise Library</h2>
+                <button class="close-btn" id="routines-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="modal-subtitle">Toggle exercises on/off to build your routine per muscle group</p>
+                <div class="routine-muscle-tabs" id="routine-muscle-tabs"></div>
+                <div class="routine-exercises-list" id="routine-exercises-list"></div>
+                <div class="add-routine-row">
+                    <input type="text" id="input-routine-exercise" class="routine-input" placeholder="Add custom exercise...">
+                    <button class="btn-add-routine" id="btn-add-routine">Add</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toast-container"></div>
+
+    <script src="js/app.js?v=5"></script>
+    <script>setInterval(()=>fetch('/heartbeat').catch(()=>{}),1000);</script>
+    <script>
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+    </script>
+</body>
+</html>

@@ -11,7 +11,7 @@
     <link rel="manifest" href="manifest.json">
     <link rel="apple-touch-icon" href="icons/icon-192.png">
     <meta name="mobile-web-app-capable" content="yes">
-    <link rel="stylesheet" href="css/styles.css?v=5">
+    <link rel="stylesheet" href="css/styles.css?v=10">
 </head>
 <body>
     <div id="app">
@@ -27,6 +27,7 @@
                     <span class="streak-label">week streak</span>
                 </div>
                 <button class="icon-btn" id="routines-btn" title="My Routines">🏋️</button>
+                <button class="icon-btn" id="body-btn" title="Body Tracker">📉</button>
                 <button class="icon-btn" id="settings-btn" title="Settings">⚙️</button>
             </div>
         </header>
@@ -84,6 +85,14 @@
             <div class="modal-body">
                 <p class="modal-subtitle">What muscles did you train?</p>
                 <div id="muscle-selector" class="muscle-grid"></div>
+
+                <div class="day-weight-section">
+                    <span class="day-weight-label">⚖️ Weight today</span>
+                    <div class="body-input-wrap day-weight-input">
+                        <input type="number" id="day-weight-input" step="0.1" min="60" max="700" placeholder="—" inputmode="decimal">
+                        <span class="body-input-unit">lb</span>
+                    </div>
+                </div>
 
                 <div class="nutrition-section">
                     <div class="nutrition-header">
@@ -200,10 +209,85 @@
         </div>
     </div>
 
+    <!-- Body Tracker Modal -->
+    <div class="modal-overlay hidden" id="body-modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>📉 Body Tracker</h2>
+                <button class="close-btn" id="body-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <!-- Starting point -->
+                <div class="body-section">
+                    <h3 class="body-section-title">📍 Starting point</h3>
+                    <div class="body-plan-grid">
+                        <label class="body-field">
+                            <span>Start weight</span>
+                            <div class="body-input-wrap">
+                                <input type="number" id="bp-start-weight" step="0.1" min="60" max="700" placeholder="165.0">
+                                <span class="body-input-unit">lb</span>
+                            </div>
+                        </label>
+                        <label class="body-field">
+                            <span>Start date</span>
+                            <input type="date" id="bp-start-date">
+                        </label>
+                        <label class="body-field">
+                            <span>Body fat (optional)</span>
+                            <div class="body-input-wrap">
+                                <input type="number" id="bp-start-bf" step="0.5" min="3" max="50" placeholder="—">
+                                <span class="body-input-unit">%</span>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Phases -->
+                <div class="body-section">
+                    <h3 class="body-section-title">🔁 Phases</h3>
+                    <p class="body-section-hint">Stack cut/bulk/recomp phases in order. Each phase can start on a date, or right after the previous one ends.</p>
+                    <div id="phase-list" class="phase-list"></div>
+                    <button class="btn-add-phase" id="btn-add-phase">+ Add phase</button>
+                </div>
+
+                <!-- Status -->
+                <div class="body-section">
+                    <h3 class="body-section-title">📊 Status</h3>
+                    <div class="body-status-grid" id="body-status-grid"></div>
+                </div>
+
+                <!-- Chart -->
+                <div class="body-section">
+                    <h3 class="body-section-title">📈 Projection</h3>
+                    <div class="body-chart-wrap" id="body-chart-wrap"></div>
+                    <div class="body-chart-legend">
+                        <span class="legend-item"><span class="legend-line projected"></span>Projected</span>
+                        <span class="legend-item"><span class="legend-line actual"></span>Actual</span>
+                        <span class="legend-item"><span class="legend-line target"></span>Target</span>
+                    </div>
+                </div>
+
+                <!-- Log -->
+                <div class="body-section">
+                    <h3 class="body-section-title">⚖️ Log Weight</h3>
+                    <div class="body-log-add">
+                        <input type="date" id="bl-date">
+                        <div class="body-input-wrap body-input-weight">
+                            <input type="number" id="bl-weight" step="0.1" min="60" max="700" placeholder="lb" inputmode="decimal">
+                            <span class="body-input-unit">lb</span>
+                        </div>
+                        <button class="btn-add-log" id="btn-add-log">Add</button>
+                    </div>
+                    <div class="body-log-list" id="body-log-list"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Toast Container -->
     <div id="toast-container"></div>
 
-    <script src="js/app.js?v=5"></script>
+    <script src="js/app.js?v=10"></script>
     <script>setInterval(()=>fetch('/heartbeat').catch(()=>{}),1000);</script>
     <script>
       if ('serviceWorker' in navigator) {

@@ -130,12 +130,24 @@
     const NUTRITION_KEY = 'gymtracker_nutrition';
     const ROUTINES_KEY = 'gymtracker_routines';
     const WORKOUTS_KEY = 'gymtracker_workouts';
+    const BODYPLAN_KEY = 'gymtracker_bodyplan';
+    const BODYLOG_KEY = 'gymtracker_bodylog';
+
+    // 3500 kcal ≈ 1 lb of body fat (used to translate weekly fat loss → calorie deficit/surplus)
+    const KCAL_PER_LB = 3500;
 
     // ---- State ----
     let data = {};       // { "2026-02-16": ["legs","chest"], ... }
     let nutrition = {};  // { "2026-02-16": { items: [{name,calories,protein},...] }, ... }
     let routines = {};   // { "chest": ["Bench Press","Incline DB Press"], "legs": ["Squat"] }
     let workouts = {};   // { "2026-02-16": [ { exercise:"Bench Press", muscle:"chest", sets:[{weight:80,reps:10},...] } ] }
+    let bodyPlan = {
+        startWeight: null,
+        startDate: null,
+        startBodyFat: null,  // %
+        phases: []           // array of phase objects (see makeDefaultPhase)
+    };
+    let bodyLog = [];    // [{ date: "2026-05-02", weight: 75.2 }, ...]
     let settings = { weeklyDayGoal: 4, weeklyMuscleGoal: 2 };
     let currentFoodItems = []; // temp items being edited in modal
     let currentWorkoutExercises = []; // temp exercises being edited in modal
@@ -165,6 +177,49 @@
             const raw = localStorage.getItem(SETTINGS_KEY);
             if (raw) settings = { ...settings, ...JSON.parse(raw) };
         } catch { /* keep defaults */ }
+        try {
+            const raw = localStorage.getItem(BODYPLAN_KEY);
+            if (raw) bodyPlan = { ...bodyPlan, ...JSON.parse(raw) };
+        } catch { /* keep defaults */ }
+        // Migrate old weeklyChange (kg/wk, single value) → weeklyFatLoss + weeklyMuscleGain (lb/wk)
+        if (bodyPlan.weeklyChange !== undefined && bodyPlan.weeklyFatLoss === undefined) {
+            const lbPerWk = bodyPlan.weeklyChange * 2.20462;
+            bodyPlan.weeklyFatLoss = lbPerWk < 0 ? Math.abs(lbPerWk) : -lbPerWk;
+            bodyPlan.weeklyMuscleGain = 0;
+            delete bodyPlan.weeklyChange;
+        }
+        // Migrate old single-plan model (weeklyFatLoss + goalType) → phases array
+        if (!bodyPlan.phases || !Array.isArray(bodyPlan.phases) || bodyPlan.phases.length === 0) {
+            bodyPlan.phases = [];
+            if (bodyPlan.weeklyFatLoss !== undefined || bodyPlan.weeklyMuscleGain !== undefined ||
+                bodyPlan.goalType || bodyPlan.goalWeight || bodyPlan.targetWeight) {
+                const phase = {
+                    id: 'p_' + Math.random().toString(36).slice(2, 9),
+                    preset: 'custom',
+                    weeklyFatLoss: bodyPlan.weeklyFatLoss ?? 1.0,
+                    weeklyMuscleGain: bodyPlan.weeklyMuscleGain ?? 0.1,
+                    startMode: 'date',
+                    startDate: bodyPlan.startDate || null,
+                    endMode: bodyPlan.goalType === 'bodyfat' ? 'bodyfat'
+                           : bodyPlan.goalType === 'date' ? 'date'
+                           : bodyPlan.goalType === 'none' ? 'weeks'
+                           : 'weight',
+                    endWeight: bodyPlan.goalWeight ?? bodyPlan.targetWeight ?? null,
+                    endBodyFat: bodyPlan.goalBodyFat ?? null,
+                    endDate: bodyPlan.goalDate ?? null,
+                    endWeeks: bodyPlan.goalType === 'none' ? 12 : null
+                };
+                bodyPlan.phases.push(phase);
+            }
+        }
+        // Strip legacy fields so they don't interfere
+        ['weeklyFatLoss', 'weeklyMuscleGain', 'goalType', 'goalWeight', 'goalBodyFat',
+         'goalDate', 'targetWeight'].forEach(k => delete bodyPlan[k]);
+        localStorage.setItem(BODYPLAN_KEY, JSON.stringify(bodyPlan));
+        try {
+            const raw = localStorage.getItem(BODYLOG_KEY);
+            bodyLog = raw ? JSON.parse(raw) : [];
+        } catch { bodyLog = []; }
         // Initialize defaults
         if (!settings.bodyWeight) settings.bodyWeight = 75;
         initDefaultRoutines();
@@ -183,6 +238,12 @@
     }
     function saveSettings() {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    }
+    function saveBodyPlan() {
+        localStorage.setItem(BODYPLAN_KEY, JSON.stringify(bodyPlan));
+    }
+    function saveBodyLog() {
+        localStorage.setItem(BODYLOG_KEY, JSON.stringify(bodyLog));
     }
 
     // ---- Initialize default routines on first load ----
@@ -854,7 +915,27 @@
         const overall = MUSCLES.reduce((s, m) => s + progress[m.id], 0) / MUSCLES.length;
         const pct = Math.round(overall * 100);
 
-        let html = '<div class="week-layout">';
+        let html = '';
+        // Body weight banner (projected end-of-week + actual if logged)
+        const sun = new Date(mon); sun.setDate(sun.getDate() + 6);
+        const projW = projectedWeightOnDate(sun);
+        const wkActual = bodyLog
+            .filter(l => l.date >= dateKey(mon) && l.date <= dateKey(sun))
+            .sort((a, b) => a.date.localeCompare(b.date));
+        if (projW != null || wkActual.length) {
+            html += '<div class="week-projected-banner">';
+            html += `<span class="wpb-label">📉 End of week</span>`;
+            if (projW != null) {
+                html += `<span class="wpb-value">${projW.toFixed(1)} lb projected</span>`;
+            }
+            if (wkActual.length) {
+                const last = wkActual[wkActual.length - 1];
+                html += `<span class="wpb-actual">⚖️ ${last.weight.toFixed(1)} lb actual</span>`;
+            }
+            html += '</div>';
+        }
+
+        html += '<div class="week-layout">';
         html += '<div class="week-days">';
         for (let i = 0; i < 7; i++) {
             const d = new Date(mon);
@@ -1022,6 +1103,12 @@
             const rowNut = weekNutritionTotals(rowMon);
             if (rowNut.daysWithData > 0) {
                 statusHtml += `<span class="row-nutrition">🔥${rowNut.totalCal.toLocaleString()}</span>`;
+            }
+            // Projected (or actual) weight at the end of this week
+            const rowSun = new Date(rowMon); rowSun.setDate(rowSun.getDate() + 6);
+            const rowWeightInfo = weightForRow(rowMon, rowSun);
+            if (rowWeightInfo) {
+                statusHtml += `<span class="row-projected${rowWeightInfo.isActual ? ' actual' : ''}">${rowWeightInfo.isActual ? '⚖️' : '📉'} ${rowWeightInfo.weight.toFixed(1)} lb</span>`;
             }
             html += `<div class="month-status-cell">${statusHtml}</div>`;
 
@@ -1316,6 +1403,10 @@
         document.getElementById('input-food-name').value = '';
         document.getElementById('input-food-cal').value = '';
         document.getElementById('input-food-prot').value = '';
+
+        // Load any existing weight log for this day
+        const existingLog = bodyLog.find(l => l.date === key);
+        document.getElementById('day-weight-input').value = existingLog ? existingLog.weight : '';
 
         document.getElementById('day-modal').classList.remove('hidden');
     }
@@ -1731,6 +1822,21 @@
         }
         saveWorkouts();
 
+        // Save body weight (if entered) — replaces any existing entry for this date
+        const w = parseFloat(document.getElementById('day-weight-input').value);
+        bodyLog = bodyLog.filter(l => l.date !== selectedDate);
+        if (isFinite(w) && w >= 60 && w <= 700) {
+            bodyLog.push({ date: selectedDate, weight: Math.round(w * 10) / 10 });
+            // Auto-seed plan with the first weigh-in if not yet set
+            if (!bodyPlan.startWeight) {
+                bodyPlan.startWeight = Math.round(w * 10) / 10;
+                bodyPlan.startDate = selectedDate;
+                saveBodyPlan();
+            }
+        }
+        saveBodyLog();
+        syncBodyWeightSetting();
+
         closeDayModal();
         render();
         showToast('✅ Day saved!');
@@ -1740,12 +1846,752 @@
         delete data[selectedDate];
         delete nutrition[selectedDate];
         delete workouts[selectedDate];
+        bodyLog = bodyLog.filter(l => l.date !== selectedDate);
+        saveBodyLog();
+        syncBodyWeightSetting();
         saveData();
         saveNutrition();
         saveWorkouts();
         closeDayModal();
         render();
         showToast('🗑️ Day cleared');
+    }
+
+    // ============ BODY TRACKER ============
+
+    // ---- Phase model ----
+    // A phase represents one cut/bulk/recomp segment with its own rates and end condition.
+    // Phases are chained: a phase with startMode='after' begins where the previous one ended.
+    const PRESETS = {
+        cut:           { name: '📉 Cut',            fat:  1.0, muscle: 0.10 },
+        'aggressive':  { name: '🔥 Aggressive cut', fat:  1.5, muscle: 0.00 },
+        slowcut:       { name: '🍃 Slow cut',       fat:  0.5, muscle: 0.15 },
+        recomp:        { name: '🔄 Recomp',         fat:  0.5, muscle: 0.25 },
+        maintain:      { name: '⚖️ Maintain',       fat:  0.0, muscle: 0.10 },
+        leanbulk:      { name: '📈 Lean bulk',      fat: -0.25, muscle: 0.50 },
+        bulk:          { name: '💪 Bulk',           fat: -0.5, muscle: 0.50 },
+        custom:        { name: '✏️ Custom',         fat:  0.0, muscle: 0.00 }
+    };
+
+    function newPhaseId() {
+        return 'p_' + Math.random().toString(36).slice(2, 9);
+    }
+
+    function makeDefaultPhase(idx) {
+        return {
+            id: newPhaseId(),
+            preset: 'cut',
+            weeklyFatLoss: PRESETS.cut.fat,
+            weeklyMuscleGain: PRESETS.cut.muscle,
+            startMode: idx === 0 ? 'date' : 'after',
+            startDate: null,
+            endMode: 'weight',
+            endWeight: null,
+            endBodyFat: null,
+            endDate: null,
+            endWeeks: null
+        };
+    }
+
+    function phaseNet(p) {
+        return (p.weeklyMuscleGain || 0) - (p.weeklyFatLoss || 0);
+    }
+
+    // Resolve every phase's effective start/end (date, weight, body fat).
+    // Returns array of { phase, startDate, endDate, startWeight, endWeight, startBF, endBF, weeks, valid, error }
+    function resolvePhases() {
+        const phases = bodyPlan.phases || [];
+        const resolved = [];
+        let prevEndDate = bodyPlan.startDate ? parseKey(bodyPlan.startDate) : null;
+        let prevEndWeight = bodyPlan.startWeight || null;
+        let prevEndBF = bodyPlan.startBodyFat || null;
+
+        for (let i = 0; i < phases.length; i++) {
+            const p = phases[i];
+            const startWeight = prevEndWeight;
+            const startBF = prevEndBF;
+            let startDate;
+            if (p.startMode === 'date' && p.startDate) {
+                startDate = parseKey(p.startDate);
+            } else if (p.startMode === 'after' && prevEndDate) {
+                startDate = prevEndDate;
+            } else if (i === 0 && bodyPlan.startDate) {
+                startDate = parseKey(bodyPlan.startDate);
+            } else {
+                resolved.push({ phase: p, valid: false, error: 'Set start date or pick "after previous phase".' });
+                continue;
+            }
+
+            const net = phaseNet(p);
+            const fatLoss = p.weeklyFatLoss || 0;
+            let weeks = null, endDate = null, endWeight = null, endBF = null, error = null;
+
+            if (startWeight == null) {
+                resolved.push({ phase: p, valid: false, error: 'Need start weight from starting point.' });
+                continue;
+            }
+
+            if (p.endMode === 'weight') {
+                if (!p.endWeight) { error = 'Set target weight.'; }
+                else {
+                    const delta = p.endWeight - startWeight;
+                    if (Math.abs(delta) < 0.05) { weeks = 0; endDate = startDate; endWeight = p.endWeight; }
+                    else if (Math.abs(net) < 1e-6) { error = 'Net change is 0 — adjust rates.'; }
+                    else if (Math.sign(delta) !== Math.sign(net)) { error = `Rates point wrong way (need net ${delta>0?'+':'−'}, got ${net>0?'+':''}${net.toFixed(2)}).`; }
+                    else {
+                        weeks = delta / net;
+                        endDate = new Date(startDate); endDate.setDate(endDate.getDate() + Math.round(weeks * 7));
+                        endWeight = p.endWeight;
+                    }
+                }
+            } else if (p.endMode === 'bodyfat') {
+                if (startBF == null) { error = 'Need starting body fat % (set it on the starting point or earlier phase).'; }
+                else if (!p.endBodyFat) { error = 'Set target body fat %.'; }
+                else {
+                    const tbfDec = p.endBodyFat / 100;
+                    const startFat = startWeight * (startBF / 100);
+                    const denom = fatLoss + tbfDec * net;
+                    if (Math.abs(denom) < 1e-9) { error = 'Rates do not converge to that BF%.'; }
+                    else {
+                        weeks = (startFat - tbfDec * startWeight) / denom;
+                        if (weeks < 0) error = `Direction moves AWAY from ${p.endBodyFat}% BF.`;
+                        else {
+                            endDate = new Date(startDate); endDate.setDate(endDate.getDate() + Math.round(weeks * 7));
+                            endWeight = startWeight + net * weeks;
+                            const endFat = startFat - fatLoss * weeks;
+                            endBF = (endFat / endWeight) * 100;
+                        }
+                    }
+                }
+            } else if (p.endMode === 'date') {
+                if (!p.endDate) { error = 'Pick an end date.'; }
+                else {
+                    endDate = parseKey(p.endDate);
+                    const days = (endDate - startDate) / 86400000;
+                    if (days <= 0) error = 'End date must be after start.';
+                    else {
+                        weeks = days / 7;
+                        endWeight = startWeight + net * weeks;
+                        if (startBF != null) {
+                            const startFat = startWeight * (startBF / 100);
+                            const endFat = startFat - fatLoss * weeks;
+                            endBF = (endFat / endWeight) * 100;
+                        }
+                    }
+                }
+            } else if (p.endMode === 'weeks') {
+                if (!p.endWeeks || p.endWeeks <= 0) { error = 'Set duration in weeks.'; }
+                else {
+                    weeks = p.endWeeks;
+                    endDate = new Date(startDate); endDate.setDate(endDate.getDate() + Math.round(weeks * 7));
+                    endWeight = startWeight + net * weeks;
+                    if (startBF != null) {
+                        const startFat = startWeight * (startBF / 100);
+                        const endFat = startFat - fatLoss * weeks;
+                        endBF = (endFat / endWeight) * 100;
+                    }
+                }
+            }
+
+            if (error || endDate == null) {
+                resolved.push({ phase: p, valid: false, error: error || 'Could not compute phase.', startDate, startWeight, startBF });
+                // Don't advance prev — broken phase doesn't propagate
+                continue;
+            }
+
+            // Body fat carries forward when not explicitly set: assume muscle gain & fat loss change body comp
+            if (endBF == null && startBF != null) {
+                const startFat = startWeight * (startBF / 100);
+                const endFat = startFat - fatLoss * weeks;
+                endBF = endWeight > 0 ? (endFat / endWeight) * 100 : null;
+            }
+
+            resolved.push({ phase: p, valid: true, startDate, endDate, startWeight, endWeight, startBF, endBF, weeks });
+            prevEndDate = endDate;
+            prevEndWeight = endWeight;
+            prevEndBF = endBF;
+        }
+        return resolved;
+    }
+
+    function projectedWeightOnDate(d) {
+        if (!bodyPlan.startWeight || !bodyPlan.startDate) return null;
+        const start = parseKey(bodyPlan.startDate);
+        if (d < start) return null;
+        const resolved = resolvePhases();
+        // Find phase containing d
+        for (const r of resolved) {
+            if (!r.valid) continue;
+            if (d >= r.startDate && d <= r.endDate) {
+                const days = (d - r.startDate) / 86400000;
+                const ratePerDay = phaseNet(r.phase) / 7;
+                return r.startWeight + ratePerDay * days;
+            }
+        }
+        // Before first phase: still on starting point
+        const firstValid = resolved.find(r => r.valid);
+        if (firstValid && d < firstValid.startDate) return bodyPlan.startWeight;
+        // Past last valid phase: hold at its endWeight
+        const lastValid = [...resolved].reverse().find(r => r.valid);
+        if (lastValid) return lastValid.endWeight;
+        // No valid phases: flat at start weight
+        return bodyPlan.startWeight;
+    }
+
+    // Find resolved phase containing date d (or the most recent past phase, or first future one)
+    function activePhaseAt(d) {
+        const resolved = resolvePhases();
+        for (const r of resolved) {
+            if (r.valid && d >= r.startDate && d <= r.endDate) return r;
+        }
+        return null;
+    }
+
+    // For a given week (Monday → Sunday), return the most relevant weight to display
+    function weightForRow(monday, sunday) {
+        if (bodyLog.length) {
+            const monKey = dateKey(monday), sunKey = dateKey(sunday);
+            const inWeek = bodyLog
+                .filter(l => l.date >= monKey && l.date <= sunKey)
+                .sort((a, b) => a.date.localeCompare(b.date));
+            if (inWeek.length) {
+                return { weight: inWeek[inWeek.length - 1].weight, isActual: true };
+            }
+        }
+        if (bodyPlan.startWeight && bodyPlan.startDate) {
+            const startDate = parseKey(bodyPlan.startDate);
+            if (sunday < startDate) return null;
+            const proj = projectedWeightOnDate(sunday);
+            if (proj != null) return { weight: proj, isActual: false };
+        }
+        return null;
+    }
+
+    function latestLog() {
+        if (bodyLog.length === 0) return null;
+        return [...bodyLog].sort((a, b) => a.date.localeCompare(b.date))[bodyLog.length - 1];
+    }
+
+    function openBodyTracker() {
+        document.getElementById('body-modal').classList.remove('hidden');
+        const todayKey = dateKey(today());
+        document.getElementById('bl-date').value = todayKey;
+        document.getElementById('bp-start-weight').value = bodyPlan.startWeight ?? '';
+        document.getElementById('bp-start-date').value = bodyPlan.startDate ?? todayKey;
+        document.getElementById('bp-start-bf').value = bodyPlan.startBodyFat ?? '';
+        renderBodyTracker();
+    }
+    function closeBodyTracker() {
+        document.getElementById('body-modal').classList.add('hidden');
+    }
+
+    function renderBodyTracker() {
+        renderPhaseList();
+        renderBodyStatus();
+        renderBodyChart();
+        renderBodyLog();
+    }
+
+    function fmtShortDate(d) {
+        return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+    }
+
+    function renderPhaseList() {
+        const wrap = document.getElementById('phase-list');
+        if (!wrap) return;
+        const phases = bodyPlan.phases || [];
+        if (phases.length === 0) {
+            wrap.innerHTML = '<div class="body-empty">No phases yet. Add your first cut, bulk, or recomp below.</div>';
+            return;
+        }
+        const resolved = resolvePhases();
+        const t = today();
+
+        wrap.innerHTML = phases.map((p, i) => {
+            const r = resolved[i];
+            const isActive = r && r.valid && t >= r.startDate && t <= r.endDate;
+            const isPast = r && r.valid && t > r.endDate;
+            const cls = ['phase-card'];
+            if (isActive) cls.push('active');
+            else if (isPast) cls.push('past');
+            if (r && !r.valid) cls.push('invalid');
+
+            const net = phaseNet(p);
+            const netCls = Math.abs(net) < 1e-6 ? '' : (net > 0 ? 'pos' : 'neg');
+            const netStr = `${net > 0 ? '+' : ''}${net.toFixed(2)} lb/wk`;
+
+            // Preset options
+            const presetOpts = Object.entries(PRESETS).map(([k, v]) =>
+                `<option value="${k}"${p.preset === k ? ' selected' : ''}>${v.name}</option>`
+            ).join('');
+
+            // Start mode
+            const canChain = i > 0;
+            const startSelect = `
+                <select class="phase-select" data-act="startMode" data-idx="${i}">
+                    <option value="date"${p.startMode === 'date' ? ' selected' : ''}>on date</option>
+                    ${canChain ? `<option value="after"${p.startMode === 'after' ? ' selected' : ''}>after phase ${i}</option>` : ''}
+                </select>`;
+            const startDateInput = p.startMode === 'date'
+                ? `<input type="date" class="phase-input date" data-act="startDate" data-idx="${i}" value="${p.startDate || ''}">`
+                : '';
+
+            // End mode
+            const endSelect = `
+                <select class="phase-select" data-act="endMode" data-idx="${i}">
+                    <option value="weight"${p.endMode === 'weight' ? ' selected' : ''}>target weight</option>
+                    <option value="bodyfat"${p.endMode === 'bodyfat' ? ' selected' : ''}>body fat %</option>
+                    <option value="date"${p.endMode === 'date' ? ' selected' : ''}>specific date</option>
+                    <option value="weeks"${p.endMode === 'weeks' ? ' selected' : ''}>duration (weeks)</option>
+                </select>`;
+            let endValueInput = '';
+            if (p.endMode === 'weight') {
+                endValueInput = `<input type="number" class="phase-input" data-act="endWeight" data-idx="${i}" step="0.1" min="60" max="700" placeholder="lb" value="${p.endWeight ?? ''}">`;
+            } else if (p.endMode === 'bodyfat') {
+                endValueInput = `<input type="number" class="phase-input" data-act="endBodyFat" data-idx="${i}" step="0.5" min="3" max="50" placeholder="%" value="${p.endBodyFat ?? ''}">`;
+            } else if (p.endMode === 'date') {
+                endValueInput = `<input type="date" class="phase-input date" data-act="endDate" data-idx="${i}" value="${p.endDate || ''}">`;
+            } else if (p.endMode === 'weeks') {
+                endValueInput = `<input type="number" class="phase-input" data-act="endWeeks" data-idx="${i}" step="0.5" min="0.5" max="104" placeholder="wk" value="${p.endWeeks ?? ''}">`;
+            }
+
+            // Result line
+            let resultHtml = '';
+            if (r && !r.valid) {
+                resultHtml = `<div class="phase-result warn">⚠️ ${r.error}</div>`;
+            } else if (r && r.valid) {
+                const wks = r.weeks.toFixed(1);
+                const startStr = r.startDate ? fmtShortDate(r.startDate) : '—';
+                const endStr = r.endDate ? fmtShortDate(r.endDate) : '—';
+                const startW = r.startWeight != null ? r.startWeight.toFixed(1) : '—';
+                const endW = r.endWeight != null ? r.endWeight.toFixed(1) : '—';
+                const bfStr = r.endBF != null ? ` at <b>${r.endBF.toFixed(1)}% BF</b>` : '';
+                resultHtml = `<div class="phase-result">📅 <b>${startStr}</b> → <b>${endStr}</b> (${wks} wks)<br>⚖️ <b>${startW}</b> → <b>${endW} lb</b>${bfStr}</div>`;
+            }
+
+            // Calorie hint per phase
+            let kcalHint = '';
+            if (Math.abs(p.weeklyFatLoss || 0) > 1e-6) {
+                const kcalWk = (p.weeklyFatLoss || 0) * KCAL_PER_LB;
+                const kcalDay = Math.round(kcalWk / 7);
+                if (p.weeklyFatLoss > 0) {
+                    kcalHint = `🔥 ~${Math.abs(kcalDay)} kcal/day deficit`;
+                } else {
+                    kcalHint = `🍽️ ~${Math.abs(kcalDay)} kcal/day surplus`;
+                }
+            } else {
+                kcalHint = '⚖️ Eat at maintenance';
+            }
+
+            return `
+                <div class="${cls.join(' ')}" data-idx="${i}">
+                    <div class="phase-header">
+                        <div class="phase-title">
+                            <span class="phase-num">${i + 1}</span>
+                            <select class="phase-preset-select" data-act="preset" data-idx="${i}">${presetOpts}</select>
+                            <span class="phase-net ${netCls}">${netStr}</span>
+                        </div>
+                        <button class="phase-delete" data-act="delete" data-idx="${i}" title="Delete phase">×</button>
+                    </div>
+                    <div class="phase-rates">
+                        <label class="body-field">
+                            <span>Weekly fat loss</span>
+                            <div class="body-input-wrap">
+                                <input type="number" class="phase-input" data-act="fatLoss" data-idx="${i}" step="0.1" min="-3" max="3" value="${p.weeklyFatLoss ?? ''}" style="width:auto;flex:1;">
+                                <span class="body-input-unit">lb/wk</span>
+                            </div>
+                        </label>
+                        <label class="body-field">
+                            <span>Weekly muscle gain</span>
+                            <div class="body-input-wrap">
+                                <input type="number" class="phase-input" data-act="muscleGain" data-idx="${i}" step="0.05" min="0" max="1" value="${p.weeklyMuscleGain ?? ''}" style="width:auto;flex:1;">
+                                <span class="body-input-unit">lb/wk</span>
+                            </div>
+                        </label>
+                    </div>
+                    <div class="phase-row">
+                        <span class="phase-row-label">Start</span>
+                        ${startSelect}
+                        ${startDateInput}
+                    </div>
+                    <div class="phase-row">
+                        <span class="phase-row-label">Until</span>
+                        ${endSelect}
+                        ${endValueInput}
+                    </div>
+                    <div class="phase-row" style="font-size:0.75rem;color:var(--text-muted);margin-bottom:0">${kcalHint}</div>
+                    ${resultHtml}
+                </div>
+            `;
+        }).join('');
+
+        // Wire up listeners
+        wrap.querySelectorAll('[data-act]').forEach(el => {
+            if (el.tagName === 'BUTTON') {
+                el.addEventListener('click', handlePhaseEvent);
+                return;
+            }
+            el.addEventListener('change', handlePhaseEvent);
+            if (el.tagName === 'INPUT' && el.type === 'number') {
+                el.addEventListener('input', handlePhaseEvent);
+            }
+        });
+    }
+
+    function handlePhaseEvent(e) {
+        const el = e.currentTarget;
+        const act = el.dataset.act;
+        const idx = parseInt(el.dataset.idx, 10);
+        const phases = bodyPlan.phases;
+        if (act === 'delete') {
+            phases.splice(idx, 1);
+            saveBodyPlan();
+            renderBodyTracker();
+            return;
+        }
+        const p = phases[idx];
+        if (!p) return;
+        if (act === 'preset') {
+            const key = el.value;
+            p.preset = key;
+            if (PRESETS[key] && key !== 'custom') {
+                p.weeklyFatLoss = PRESETS[key].fat;
+                p.weeklyMuscleGain = PRESETS[key].muscle;
+            }
+        } else if (act === 'fatLoss') {
+            const v = parseFloat(el.value); p.weeklyFatLoss = isFinite(v) ? v : 0;
+            p.preset = 'custom';
+        } else if (act === 'muscleGain') {
+            const v = parseFloat(el.value); p.weeklyMuscleGain = isFinite(v) && v >= 0 ? v : 0;
+            p.preset = 'custom';
+        } else if (act === 'startMode') {
+            p.startMode = el.value;
+            if (p.startMode === 'after') p.startDate = null;
+        } else if (act === 'startDate') {
+            p.startDate = el.value || null;
+        } else if (act === 'endMode') {
+            p.endMode = el.value;
+        } else if (act === 'endWeight') {
+            const v = parseFloat(el.value); p.endWeight = isFinite(v) && v > 0 ? v : null;
+        } else if (act === 'endBodyFat') {
+            const v = parseFloat(el.value); p.endBodyFat = isFinite(v) && v > 0 ? v : null;
+        } else if (act === 'endDate') {
+            p.endDate = el.value || null;
+        } else if (act === 'endWeeks') {
+            const v = parseFloat(el.value); p.endWeeks = isFinite(v) && v > 0 ? v : null;
+        }
+        saveBodyPlan();
+        renderBodyTracker();
+    }
+
+    function addPhase() {
+        if (!bodyPlan.phases) bodyPlan.phases = [];
+        const idx = bodyPlan.phases.length;
+        const phase = makeDefaultPhase(idx);
+        // First-ever phase: default start date = today
+        if (idx === 0) {
+            phase.startDate = bodyPlan.startDate || dateKey(today());
+        }
+        bodyPlan.phases.push(phase);
+        saveBodyPlan();
+        renderBodyTracker();
+    }
+
+    function renderBodyStatus() {
+        const wrap = document.getElementById('body-status-grid');
+        if (!bodyPlan.startWeight || !bodyPlan.startDate) {
+            wrap.innerHTML = '<div class="body-empty" style="grid-column:1/-1">Set your starting weight & date to see status.</div>';
+            return;
+        }
+        const startDate = parseKey(bodyPlan.startDate);
+        const t = today();
+        const daysSince = Math.max(0, Math.round((t - startDate) / 86400000));
+        const weeksSince = daysSince / 7;
+        const projToday = projectedWeightOnDate(t);
+
+        const latest = latestLog();
+        const currentW = latest ? latest.weight : bodyPlan.startWeight;
+        const totalChange = currentW - bodyPlan.startWeight;
+        const diff = projToday != null ? currentW - projToday : 0;
+        const active = activePhaseAt(t);
+        const phaseNetVal = active ? phaseNet(active.phase) : 0;
+
+        let statusEmoji, statusText, statusColor;
+        if (!active) {
+            statusEmoji = '⏸'; statusText = (bodyPlan.phases || []).length ? 'No active phase today' : 'No phases yet'; statusColor = 'var(--text-muted)';
+        } else if (Math.abs(diff) < 1.0) {
+            statusEmoji = '✅'; statusText = 'On track'; statusColor = 'var(--green)';
+        } else {
+            const isCut = phaseNetVal < 0;
+            const ahead = isCut ? diff < 0 : diff > 0;
+            statusEmoji = ahead ? '🚀' : '⚠️';
+            statusText = ahead ? `Ahead ${Math.abs(diff).toFixed(1)} lb` : `Behind ${Math.abs(diff).toFixed(1)} lb`;
+            statusColor = ahead ? 'var(--accent)' : 'var(--orange)';
+        }
+
+        const fmt = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} lb`;
+        const totalCls = phaseNetVal < 0 ? (totalChange < 0 ? 'pos' : 'neg') : (totalChange > 0 ? 'pos' : 'neg');
+        const phaseIdx = active ? (bodyPlan.phases || []).indexOf(active.phase) + 1 : null;
+        const presetName = active ? (PRESETS[active.phase.preset] ? PRESETS[active.phase.preset].name : 'Custom') : '—';
+
+        wrap.innerHTML = `
+            <div class="body-stat" style="grid-column:1/-1"><span class="bs-label">Current phase</span><span class="bs-value">${phaseIdx ? `#${phaseIdx} · ${presetName}` : '—'}</span></div>
+            <div class="body-stat"><span class="bs-label">Current</span><span class="bs-value">${currentW.toFixed(1)} lb</span></div>
+            <div class="body-stat"><span class="bs-label">Projected today</span><span class="bs-value">${projToday != null ? projToday.toFixed(1) + ' lb' : '—'}</span></div>
+            <div class="body-stat" style="grid-column:1/-1"><span class="bs-label">Status</span><span class="bs-value" style="color:${statusColor}">${statusEmoji} ${statusText}</span></div>
+            <div class="body-stat"><span class="bs-label">Weeks elapsed</span><span class="bs-value">${weeksSince.toFixed(1)}</span></div>
+            <div class="body-stat"><span class="bs-label">Total Δ (actual)</span><span class="bs-value ${totalCls}">${fmt(totalChange)}</span></div>
+        `;
+    }
+
+    function renderBodyChart() {
+        const wrap = document.getElementById('body-chart-wrap');
+        if (!bodyPlan.startWeight || !bodyPlan.startDate) {
+            wrap.innerHTML = '<div class="body-empty">Set up your starting point and add a phase to see the projection.</div>';
+            return;
+        }
+        const startDate = parseKey(bodyPlan.startDate);
+        const startW = bodyPlan.startWeight;
+        const t = today();
+        const resolved = resolvePhases().filter(r => r.valid);
+
+        // X range: from plan start to end of last phase or today+14d, whichever is later
+        let endDate = new Date(t); endDate.setDate(endDate.getDate() + 14);
+        if (resolved.length) {
+            const last = resolved[resolved.length - 1];
+            if (last.endDate > endDate) endDate = last.endDate;
+        }
+        if (bodyLog.length) {
+            const lastLogDate = parseKey([...bodyLog].sort((a,b) => a.date.localeCompare(b.date))[bodyLog.length - 1].date);
+            if (lastLogDate > endDate) endDate = lastLogDate;
+        }
+
+        const totalDays = Math.max(7, Math.ceil((endDate - startDate) / 86400000));
+
+        // Build projection segments per phase
+        const segments = []; // [{ day0, w0, day1, w1 }]
+        if (resolved.length === 0) {
+            // No phases — flat line at start weight
+            segments.push({ day0: 0, w0: startW, day1: totalDays, w1: startW });
+        } else {
+            let prevEndDay = 0;
+            let prevEndW = startW;
+            // Connect plan-start → first phase start (if there's a gap)
+            for (const r of resolved) {
+                const sDay = Math.round((r.startDate - startDate) / 86400000);
+                const eDay = Math.round((r.endDate - startDate) / 86400000);
+                if (sDay > prevEndDay) {
+                    segments.push({ day0: prevEndDay, w0: prevEndW, day1: sDay, w1: r.startWeight });
+                }
+                segments.push({ day0: sDay, w0: r.startWeight, day1: eDay, w1: r.endWeight });
+                prevEndDay = eDay;
+                prevEndW = r.endWeight;
+            }
+            // After last phase: hold flat to end of chart
+            if (prevEndDay < totalDays) {
+                segments.push({ day0: prevEndDay, w0: prevEndW, day1: totalDays, w1: prevEndW });
+            }
+        }
+
+        // Actual log points
+        const actualPts = bodyLog
+            .map(l => ({ day: Math.round((parseKey(l.date) - startDate) / 86400000), weight: l.weight }))
+            .filter(p => p.day >= 0 && p.day <= totalDays)
+            .sort((a, b) => a.day - b.day);
+
+        // Y range
+        const allW = [startW, ...segments.flatMap(s => [s.w0, s.w1]), ...actualPts.map(p => p.weight)];
+        let minW = Math.min(...allW);
+        let maxW = Math.max(...allW);
+        if (maxW - minW < 1) { const mid = (maxW + minW) / 2; minW = mid - 1; maxW = mid + 1; }
+        const yPad = (maxW - minW) * 0.12;
+        minW -= yPad; maxW += yPad;
+
+        const W = 400, H = 200;
+        const PL = 38, PR = 14, PT = 12, PB = 32;
+        const CW = W - PL - PR;
+        const CH = H - PT - PB;
+        const xPos = (day) => PL + (day / totalDays) * CW;
+        const yPos = (w) => PT + (1 - (w - minW) / (maxW - minW)) * CH;
+
+        // Y gridlines
+        let yTicks = '';
+        for (let i = 0; i <= 4; i++) {
+            const w = minW + ((maxW - minW) * i / 4);
+            const y = yPos(w);
+            yTicks += `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${(W - PR).toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`;
+            yTicks += `<text x="${PL - 5}" y="${(y + 3).toFixed(1)}" fill="rgba(255,255,255,0.45)" font-size="9" text-anchor="end">${w.toFixed(1)}</text>`;
+        }
+
+        // Phase boundary markers (vertical separators) and labels
+        let phaseBoundaries = '';
+        let phaseLabels = '';
+        const PHASE_COLORS = ['#6c5ce7', '#fd79a8', '#00cec9', '#fdcb6e', '#74b9ff', '#a29bfe'];
+        resolved.forEach((r, idx) => {
+            const eDay = Math.round((r.endDate - startDate) / 86400000);
+            const sDay = Math.round((r.startDate - startDate) / 86400000);
+            if (idx < resolved.length) {
+                const x = xPos(eDay);
+                phaseBoundaries += `<line x1="${x.toFixed(1)}" y1="${PT}" x2="${x.toFixed(1)}" y2="${(H - PB).toFixed(1)}" stroke="rgba(255,255,255,0.12)" stroke-width="1" stroke-dasharray="1,3"/>`;
+            }
+            // Label at center of phase, near top
+            const xc = xPos((sDay + eDay) / 2);
+            phaseLabels += `<text x="${xc.toFixed(1)}" y="${(PT + 9).toFixed(1)}" fill="${PHASE_COLORS[idx % PHASE_COLORS.length]}" font-size="8" text-anchor="middle" font-weight="700" opacity="0.8">${idx + 1}</text>`;
+        });
+
+        // Today marker
+        const todayDay = Math.round((t - startDate) / 86400000);
+        let todayMarker = '';
+        if (todayDay >= 0 && todayDay <= totalDays) {
+            const x = xPos(todayDay);
+            todayMarker = `<line x1="${x.toFixed(1)}" y1="${PT}" x2="${x.toFixed(1)}" y2="${(H - PB).toFixed(1)}" stroke="#a29bfe" stroke-width="1" stroke-dasharray="2,3" opacity="0.5"/>`;
+        }
+
+        // Per-phase projection lines (different colors per phase)
+        let projPaths = '';
+        // Map segments back to phases for coloring
+        let phasePaths = [];
+        // For non-phase fill segments (gaps / past end), use neutral color
+        if (resolved.length === 0) {
+            const s = segments[0];
+            projPaths = `<path d="M${xPos(s.day0).toFixed(1)},${yPos(s.w0).toFixed(1)} L${xPos(s.day1).toFixed(1)},${yPos(s.w1).toFixed(1)}" fill="none" stroke="#6c5ce7" stroke-width="2" stroke-dasharray="5,4" opacity="0.6"/>`;
+        } else {
+            // Identify which segments correspond to phases
+            let phaseIdx = 0;
+            let firstPhaseDay = Math.round((resolved[0].startDate - startDate) / 86400000);
+            segments.forEach(s => {
+                const inPhase = phaseIdx < resolved.length &&
+                    s.day0 === Math.round((resolved[phaseIdx].startDate - startDate) / 86400000) &&
+                    s.day1 === Math.round((resolved[phaseIdx].endDate - startDate) / 86400000);
+                if (inPhase) {
+                    const color = PHASE_COLORS[phaseIdx % PHASE_COLORS.length];
+                    projPaths += `<path d="M${xPos(s.day0).toFixed(1)},${yPos(s.w0).toFixed(1)} L${xPos(s.day1).toFixed(1)},${yPos(s.w1).toFixed(1)}" fill="none" stroke="${color}" stroke-width="2.2" stroke-dasharray="5,4" opacity="0.85"/>`;
+                    phaseIdx++;
+                } else {
+                    projPaths += `<path d="M${xPos(s.day0).toFixed(1)},${yPos(s.w0).toFixed(1)} L${xPos(s.day1).toFixed(1)},${yPos(s.w1).toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1.5" stroke-dasharray="2,3"/>`;
+                }
+            });
+        }
+
+        // Actual line + dots
+        const actualPath = actualPts.length > 1
+            ? actualPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xPos(p.day).toFixed(1)},${yPos(p.weight).toFixed(1)}`).join(' ')
+            : '';
+        const dots = actualPts.map(p =>
+            `<circle cx="${xPos(p.day).toFixed(1)}" cy="${yPos(p.weight).toFixed(1)}" r="3.5" fill="#fdcb6e" stroke="#0a0a1a" stroke-width="1.5"/>`
+        ).join('');
+
+        // X axis labels
+        const labels = [{ day: 0, text: 'Start' }];
+        if (todayDay > 0 && todayDay < totalDays - 1) labels.push({ day: todayDay, text: 'Now' });
+        labels.push({ day: totalDays, text: 'End' });
+        let xTicks = '';
+        labels.forEach(l => {
+            const x = xPos(l.day);
+            const d = new Date(startDate); d.setDate(d.getDate() + l.day);
+            const dateStr = `${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
+            xTicks += `<text x="${x.toFixed(1)}" y="${(H - PB + 14).toFixed(1)}" fill="rgba(255,255,255,0.55)" font-size="9" text-anchor="middle">${dateStr}</text>`;
+            xTicks += `<text x="${x.toFixed(1)}" y="${(H - PB + 25).toFixed(1)}" fill="rgba(255,255,255,0.35)" font-size="8" text-anchor="middle">${l.text}</text>`;
+        });
+
+        wrap.innerHTML = `
+            <svg class="body-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+                ${yTicks}
+                ${phaseBoundaries}
+                ${todayMarker}
+                ${projPaths}
+                ${phaseLabels}
+                ${actualPath ? `<path d="${actualPath}" fill="none" stroke="#fdcb6e" stroke-width="2.2"/>` : ''}
+                ${dots}
+                ${xTicks}
+            </svg>
+        `;
+    }
+
+    function renderBodyLog() {
+        const wrap = document.getElementById('body-log-list');
+        if (bodyLog.length === 0) {
+            wrap.innerHTML = '<div class="body-empty">No weigh-ins yet. Log your first one above.</div>';
+            return;
+        }
+        const sorted = [...bodyLog].sort((a, b) => b.date.localeCompare(a.date));
+        wrap.innerHTML = sorted.map((l, i) => {
+            const d = parseKey(l.date);
+            const dateLabel = `${DAY_NAMES[(d.getDay() + 6) % 7]}, ${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
+            let diff = '';
+            if (i < sorted.length - 1) {
+                const prev = sorted[i + 1];
+                const dd = l.weight - prev.weight;
+                if (Math.abs(dd) >= 0.1) {
+                    diff = `<span class="body-log-diff ${dd >= 0 ? 'pos' : 'neg'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}</span>`;
+                }
+            }
+            return `
+                <div class="body-log-item">
+                    <span class="body-log-date">${dateLabel}</span>
+                    <span class="body-log-weight">${l.weight.toFixed(1)} lb</span>
+                    ${diff || '<span style="min-width:44px"></span>'}
+                    <button class="body-log-del" data-date="${l.date}" title="Delete">×</button>
+                </div>
+            `;
+        }).join('');
+        wrap.querySelectorAll('.body-log-del').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const date = btn.dataset.date;
+                bodyLog = bodyLog.filter(l => l.date !== date);
+                saveBodyLog();
+                syncBodyWeightSetting();
+                renderBodyTracker();
+            });
+        });
+    }
+
+    function addBodyLogEntry() {
+        const dateInput = document.getElementById('bl-date');
+        const weightInput = document.getElementById('bl-weight');
+        const date = dateInput.value;
+        const weight = parseFloat(weightInput.value);
+        if (!date) { showToast('⚠️ Pick a date'); return; }
+        if (!weight || weight < 60 || weight > 700) { showToast('⚠️ Enter a valid weight'); return; }
+        // Replace any existing entry for that date
+        bodyLog = bodyLog.filter(l => l.date !== date);
+        bodyLog.push({ date, weight: Math.round(weight * 10) / 10 });
+        saveBodyLog();
+        weightInput.value = '';
+        // First-ever entry doubles as a sane default for the plan
+        if (!bodyPlan.startWeight) {
+            bodyPlan.startWeight = Math.round(weight * 10) / 10;
+            bodyPlan.startDate = date;
+            saveBodyPlan();
+            document.getElementById('bp-start-weight').value = bodyPlan.startWeight;
+            document.getElementById('bp-start-date').value = bodyPlan.startDate;
+        }
+        syncBodyWeightSetting();
+        renderBodyTracker();
+        showToast('⚖️ Weigh-in saved');
+    }
+
+    // Keep settings.bodyWeight (kg, used by workout calorie estimator) in sync with the latest log (lb).
+    // 1 kg = 2.20462 lb
+    function syncBodyWeightSetting() {
+        const latest = latestLog();
+        if (latest) {
+            settings.bodyWeight = Math.round(latest.weight / 2.20462);
+            saveSettings();
+            const el = document.getElementById('setting-body-weight');
+            if (el) el.textContent = settings.bodyWeight;
+        }
+    }
+
+    function readPlanInputs() {
+        const sw = parseFloat(document.getElementById('bp-start-weight').value);
+        const sd = document.getElementById('bp-start-date').value;
+        const sbf = parseFloat(document.getElementById('bp-start-bf').value);
+        bodyPlan.startWeight = isFinite(sw) && sw > 0 ? sw : null;
+        bodyPlan.startDate = sd || null;
+        bodyPlan.startBodyFat = isFinite(sbf) && sbf > 0 ? sbf : null;
+        saveBodyPlan();
+        renderBodyTracker();
     }
 
     // ============ SETTINGS MODAL ============
@@ -1797,7 +2643,7 @@
     // ============ EXPORT / IMPORT ============
 
     function exportData() {
-        const blob = new Blob([JSON.stringify({ data, settings, nutrition, routines, workouts }, null, 2)], { type: 'application/json' });
+        const blob = new Blob([JSON.stringify({ data, settings, nutrition, routines, workouts, bodyPlan, bodyLog }, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -1837,6 +2683,17 @@
                 if (imported.settings) {
                     settings = { ...settings, ...imported.settings };
                     saveSettings();
+                }
+                if (imported.bodyPlan) {
+                    bodyPlan = { ...bodyPlan, ...imported.bodyPlan };
+                    saveBodyPlan();
+                }
+                if (imported.bodyLog && Array.isArray(imported.bodyLog)) {
+                    const seen = new Set(bodyLog.map(l => l.date));
+                    imported.bodyLog.forEach(l => {
+                        if (l && l.date && !seen.has(l.date)) bodyLog.push(l);
+                    });
+                    saveBodyLog();
                 }
                 render();
                 showToast('📥 Data imported!');
@@ -1895,6 +2752,22 @@
         document.getElementById('btn-add-routine').addEventListener('click', addRoutineExercise);
         document.getElementById('input-routine-exercise').addEventListener('keydown', (e) => {
             if (e.key === 'Enter') { e.preventDefault(); addRoutineExercise(); }
+        });
+
+        // Body Tracker
+        document.getElementById('body-btn').addEventListener('click', openBodyTracker);
+        document.getElementById('body-close').addEventListener('click', closeBodyTracker);
+        document.getElementById('body-modal').addEventListener('click', (e) => {
+            if (e.target === e.currentTarget) closeBodyTracker();
+        });
+        ['bp-start-weight', 'bp-start-date', 'bp-start-bf'].forEach(id => {
+            document.getElementById(id).addEventListener('change', readPlanInputs);
+            document.getElementById(id).addEventListener('input', readPlanInputs);
+        });
+        document.getElementById('btn-add-phase').addEventListener('click', addPhase);
+        document.getElementById('btn-add-log').addEventListener('click', addBodyLogEntry);
+        document.getElementById('bl-weight').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); addBodyLogEntry(); }
         });
 
         // Settings
